@@ -1,0 +1,105 @@
+name: Update spider
+
+on:
+  schedule:
+    # GitHub cron is UTC; run at 2 AM America/New_York across standard/daylight time.
+    - cron: '0 6,7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-spider:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check scheduled local time
+        id: local-time
+        if: github.event_name == 'schedule'
+        run: |
+          if [ "$(TZ=America/New_York date +%H)" = "02" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        if: github.event_name == 'workflow_dispatch' || steps.local-time.outputs.run == 'true'
+        uses: actions/checkout@v4
+
+      - name: Update spider and local MD5
+        if: github.event_name == 'workflow_dispatch' || steps.local-time.outputs.run == 'true'
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import re
+          import urllib.request
+          from pathlib import Path
+
+          metadata_url = "https://raw.githubusercontent.com/qist/tvbox/refs/heads/master/dianshi.json"
+          spider_url = "https://github.com/qist/tvbox/raw/refs/heads/master/jar/spider.jar"
+          root = Path.cwd()
+          config_path = root / "wjw.json"
+          spider_path = root / "spider.jar"
+
+          def fetch(url):
+              request = urllib.request.Request(url, headers={"User-Agent": "ETV-spider-updater"})
+              with urllib.request.urlopen(request, timeout=60) as response:
+                  return response.read()
+
+          metadata = json.loads(fetch(metadata_url))
+          remote_spider = metadata.get("spider", "")
+          parts = remote_spider.split(";")
+          if len(parts) != 3 or parts[1] != "md5" or not re.fullmatch(r"[0-9a-fA-F]{32}", parts[2]):
+              raise ValueError("Upstream dianshi.json has an invalid spider MD5 entry")
+          expected_md5 = parts[2].lower()
+
+          with config_path.open("r", encoding="utf-8", newline="") as config_file:
+              config_text = config_file.read()
+          config = json.loads(config_text)
+          local_spider = config.get("spider", "")
+          local_parts = local_spider.split(";")
+          if len(local_parts) != 3 or local_parts[0] != "./spider.jar" or local_parts[1] != "md5":
+              raise ValueError("wjw.json spider entry is not in the expected ./spider.jar;md5;<hash> format")
+
+          if spider_path.is_file():
+              current_file_md5 = hashlib.md5(spider_path.read_bytes()).hexdigest()
+              if local_parts[2].lower() == expected_md5 and current_file_md5 == expected_md5:
+                  print("Spider is already up to date.")
+                  raise SystemExit(0)
+
+          spider_bytes = fetch(spider_url)
+          actual_md5 = hashlib.md5(spider_bytes).hexdigest()
+          if actual_md5 != expected_md5:
+              raise ValueError(f"Downloaded spider MD5 {actual_md5} does not match upstream metadata {expected_md5}")
+
+          pattern = re.compile(r'(?m)^(\s*"spider"\s*:\s*")([^"]*)(")')
+          match = pattern.search(config_text)
+          if match is None or match.group(2) != local_spider:
+              raise ValueError("Could not safely locate the top-level spider value in wjw.json")
+          updated_value = f"./spider.jar;md5;{expected_md5}"
+          updated_config = config_text[:match.start()] + match.group(1) + updated_value + match.group(3) + config_text[match.end():]
+
+          spider_temp = spider_path.with_suffix(".jar.tmp")
+          config_temp = config_path.with_suffix(".json.tmp")
+          spider_temp.write_bytes(spider_bytes)
+          with config_temp.open("w", encoding="utf-8", newline="") as config_file:
+              config_file.write(updated_config)
+          spider_temp.replace(spider_path)
+          config_temp.replace(config_path)
+          print(f"Updated spider.jar and wjw.json MD5 to {expected_md5}.")
+          PY
+
+      - name: Commit changes
+        if: github.event_name == 'workflow_dispatch' || steps.local-time.outputs.run == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add spider.jar wjw.json
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "Update spider.jar and MD5"
+            git push
+          fi

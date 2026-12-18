@@ -2,8 +2,8 @@ name: Update spider
 
 on:
   schedule:
-    # GitHub cron is UTC; run at 2 AM America/New_York across standard/daylight time.
-    - cron: '0 6,7 * * *'
+    # GitHub cron is UTC; 07:00 UTC is 2 AM EST / 3 AM EDT.
+    - cron: '0 7 * * *'
   workflow_dispatch:
 
 permissions:
@@ -13,22 +13,10 @@ jobs:
   update-spider:
     runs-on: ubuntu-latest
     steps:
-      - name: Check scheduled local time
-        id: local-time
-        if: github.event_name == 'schedule'
-        run: |
-          if [ "$(TZ=America/New_York date +%H)" = "02" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Checkout repository
-        if: github.event_name == 'workflow_dispatch' || steps.local-time.outputs.run == 'true'
         uses: actions/checkout@v4
 
       - name: Update spider and local MD5
-        if: github.event_name == 'workflow_dispatch' || steps.local-time.outputs.run == 'true'
         run: |
           python - <<'PY'
           import hashlib
@@ -92,7 +80,6 @@ jobs:
           PY
 
       - name: Commit changes
-        if: github.event_name == 'workflow_dispatch' || steps.local-time.outputs.run == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
